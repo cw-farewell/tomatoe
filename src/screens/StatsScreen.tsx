@@ -3,28 +3,83 @@ import { DimensionValue, Pressable, ScrollView, StyleSheet, Text, View } from 'r
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppContext } from '../state/AppContext';
 import { colors, shadows } from '../theme';
-import { StatsRange } from '../types';
+import { Category, StatsRange, Todo } from '../types';
 import {
   formatClock,
   formatMinutes,
   getBucketLabel,
   getRangeBounds,
+  todayDateKey,
 } from '../utils/time';
 
 type ChartItem = {
   label: string;
   minutes: number;
+  count?: number;
 };
 
 const ranges: { label: string; value: StatsRange }[] = [
   { label: '日', value: 'day' },
+  { label: '周', value: 'week' },
   { label: '月', value: 'month' },
   { label: '年', value: 'year' },
 ];
 
+// 计算连续完成天数 streak
+function computeStreak(todos: Todo[]): number {
+  const completedDateKeys = new Set(
+    todos
+      .filter((t) => t.status === 'completed' && t.completedAt)
+      .map((t) => t.completedAt!.slice(0, 10)), // YYYY-MM-DD
+  );
+
+  if (completedDateKeys.size === 0) {
+    return 0;
+  }
+
+  let streak = 0;
+  const d = new Date();
+
+  // 如果今天没有完成，从昨天开始算
+  const today = todayDateKey();
+  if (!completedDateKeys.has(today)) {
+    d.setDate(d.getDate() - 1);
+  }
+
+  while (true) {
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (!completedDateKeys.has(key)) {
+      break;
+    }
+    streak++;
+    d.setDate(d.getDate() - 1);
+  }
+
+  return streak;
+}
+
+// 获取某天的 completed 数量（用于日视图柱状图）
+function getCompletedByDate(todos: Todo[], dateKey: string): number {
+  return todos.filter((t) => t.dateKey === dateKey && t.status === 'completed').length;
+}
+
+// 获取本周的日期范围（周一到周日）
+function getWeekBounds(date: Date): { start: Date; end: Date } {
+  const d = new Date(date);
+  const day = d.getDay(); // 0=Sun
+  const diff = day === 0 ? -6 : 1 - day; // 周一为第一天
+  d.setDate(d.getDate() + diff);
+  const start = new Date(d);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(d);
+  end.setDate(end.getDate() + 6);
+  end.setHours(23, 59, 59, 999);
+  return { start, end };
+}
+
 export function StatsScreen() {
-  const { timeLogs, todos } = useAppContext();
-  const [range, setRange] = useState<StatsRange>('day');
+  const { timeLogs, todos, categories } = useAppContext();
+  const [range, setRange] = useState<StatsRange>('week');
   const [selectedDate, setSelectedDate] = useState(() => new Date());
 
   const todoTitleById = useMemo(() => {
@@ -33,8 +88,52 @@ export function StatsScreen() {
     return map;
   }, [todos]);
 
+  const categoryById = useMemo(() => {
+    const map = new Map<string, Category>();
+    categories.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [categories]);
+
+  const streak = useMemo(() => computeStreak(todos), [todos]);
+
+  // 总专注时长（所有时间）
+  const totalAllMinutes = useMemo(
+    () => timeLogs.reduce((sum, log) => sum + log.duration, 0),
+    [timeLogs],
+  );
+
+  // 本周专注时长
+  const weekMinutes = useMemo(() => {
+    const { start, end } = getWeekBounds(new Date());
+    return timeLogs
+      .filter((log) => {
+        const t = new Date(log.startTime).getTime();
+        return t >= start.getTime() && t <= end.getTime();
+      })
+      .reduce((sum, log) => sum + log.duration, 0);
+  }, [timeLogs]);
+
+  // 本月专注时长
+  const monthMinutes = useMemo(() => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
+    return timeLogs
+      .filter((log) => {
+        const t = new Date(log.startTime).getTime();
+        return t >= start.getTime() && t <= end.getTime();
+      })
+      .reduce((sum, log) => sum + log.duration, 0);
+  }, [timeLogs]);
+
   const stats = useMemo(() => {
-    const { start, end } = getRangeBounds(selectedDate, range);
+    let start: Date, end: Date;
+    if (range === 'week') {
+      ({ start, end } = getWeekBounds(selectedDate));
+    } else {
+      ({ start, end } = getRangeBounds(selectedDate, range));
+    }
+
     const startMs = start.getTime();
     const endMs = end.getTime();
     const scopedLogs = timeLogs
@@ -44,15 +143,20 @@ export function StatsScreen() {
       })
       .sort((left, right) => right.startTime.localeCompare(left.startTime));
 
+    // 按时段聚合（用于柱状图）
     const bucketMap = new Map<string, number>();
-    const todoMap = new Map<string, number>();
+    // 按分类聚合专注时长
+    const categoryMap = new Map<string, number>();
 
     scopedLogs.forEach((timeLog) => {
-      const bucketLabel = getBucketLabel(timeLog.startTime, range);
+      const bucketLabel = getBucketLabel(timeLog.startTime, range === 'week' ? 'day' : range);
       bucketMap.set(bucketLabel, (bucketMap.get(bucketLabel) ?? 0) + timeLog.duration);
 
-      const todoTitle = todoTitleById.get(timeLog.todoId) ?? '已删除待办';
-      todoMap.set(todoTitle, (todoMap.get(todoTitle) ?? 0) + timeLog.duration);
+      const todo = todos.find((t) => t.id === timeLog.todoId);
+      const catId = todo?.categoryId;
+      if (catId) {
+        categoryMap.set(catId, (categoryMap.get(catId) ?? 0) + timeLog.duration);
+      }
     });
 
     const totalMinutes = scopedLogs.reduce((sum, timeLog) => sum + timeLog.duration, 0);
@@ -60,18 +164,52 @@ export function StatsScreen() {
       label,
       minutes,
     }));
+
+    // 按分类统计
+    const byCategory: ChartItem[] = Array.from(categoryMap, ([catId, minutes]) => ({
+      label: categoryById.get(catId)?.name ?? '未分类',
+      minutes,
+    })).sort((left, right) => right.minutes - left.minutes);
+
+    // 按待办聚合
+    const todoMap = new Map<string, number>();
+    scopedLogs.forEach((timeLog) => {
+      const todoTitle = todoTitleById.get(timeLog.todoId) ?? '已删除待办';
+      todoMap.set(todoTitle, (todoMap.get(todoTitle) ?? 0) + timeLog.duration);
+    });
     const byTodo: ChartItem[] = Array.from(todoMap, ([label, minutes]) => ({
       label,
       minutes,
     })).sort((left, right) => right.minutes - left.minutes);
 
+    // completed 数量（按天/按周）
+    const completedByDay = new Map<string, number>();
+    if (range === 'week') {
+      // 本周每天 completed 数量
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(start);
+        d.setDate(d.getDate() + i);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const label = ['一','二','三','四','五','六','日'][i];
+        completedByDay.set(label, getCompletedByDate(todos, key));
+      }
+    }
+
+    const completedItems: ChartItem[] = Array.from(completedByDay, ([label, count]) => ({
+      label,
+      minutes: 0,
+      count,
+    }));
+
     return {
-      byTodo,
       buckets,
+      byCategory,
+      byTodo,
+      completedItems,
       scopedLogs,
       totalMinutes,
     };
-  }, [range, selectedDate, timeLogs, todoTitleById]);
+  }, [range, selectedDate, timeLogs, todos, categoryById]);
 
   // ----- 日历相关状态与逻辑 -----
   const [calendarDisplay, setCalendarDisplay] = useState(() => new Date());
@@ -82,6 +220,10 @@ export function StatsScreen() {
 
   const selectedDateLabel = useMemo(() => {
     if (range === 'day') return `${selectedDate.getFullYear()}年${selectedDate.getMonth() + 1}月${selectedDate.getDate()}日`;
+    if (range === 'week') {
+      const { start, end } = getWeekBounds(selectedDate);
+      return `${start.getMonth() + 1}/${start.getDate()} - ${end.getMonth() + 1}/${end.getDate()}`;
+    }
     if (range === 'month') return `${selectedDate.getFullYear()}年${selectedDate.getMonth() + 1}月`;
     return `${selectedDate.getFullYear()}年`;
   }, [selectedDate, range]);
@@ -126,6 +268,7 @@ export function StatsScreen() {
     setCalendarDisplay((cur) => {
       const next = new Date(cur);
       if (range === 'day' || range === 'month') next.setMonth(cur.getMonth() + amount);
+      else if (range === 'week') next.setDate(cur.getDate() + amount * 7);
       else next.setFullYear(cur.getFullYear() + amount * 12);
       return next;
     });
@@ -133,6 +276,10 @@ export function StatsScreen() {
 
   const calendarTitle = useMemo(() => {
     if (range === 'day') return `${calendarDisplay.getFullYear()}年${calendarDisplay.getMonth() + 1}月`;
+    if (range === 'week') {
+      const { start } = getWeekBounds(calendarDisplay);
+      return `${start.getFullYear()}年 ${start.getMonth() + 1}月`;
+    }
     if (range === 'month') return `${calendarDisplay.getFullYear()}年`;
     return `${yearGrid[0]} - ${yearGrid[yearGrid.length - 1]}`;
   }, [range, calendarDisplay, yearGrid]);
@@ -162,6 +309,21 @@ export function StatsScreen() {
         <Text style={styles.subtitle}>从时间记录里回看专注分布</Text>
       </View>
 
+      {/* 总览卡片 */}
+      <View style={styles.overviewRow}>
+        <View style={[styles.overviewCard, { backgroundColor: colors.primary }]}>
+          <Text style={styles.overviewLabel}>连续完成</Text>
+          <View style={styles.overviewValueRow}>
+            <Text style={styles.overviewValue}>{streak}</Text>
+            <Text style={styles.overviewUnit}>天</Text>
+          </View>
+        </View>
+        <View style={[styles.overviewCard, { backgroundColor: colors.success }]}>
+          <Text style={styles.overviewLabel}>总专注时长</Text>
+          <Text style={styles.overviewValueSm}>{formatMinutes(totalAllMinutes)}</Text>
+        </View>
+      </View>
+
       <View style={styles.segmented}>
         {ranges.map((item) => (
           <Pressable
@@ -177,123 +339,133 @@ export function StatsScreen() {
       </View>
 
       {/* 日历选择器 */}
-      <View style={styles.calendar}>
-        <Pressable
-          style={styles.calendarToggle}
-          onPress={() => setCalendarExpanded(!calendarExpanded)}
-        >
-          <Text style={styles.calendarToggleText}>
-            {calendarExpanded ? '▲' : '▼'} {selectedDateLabel}
-          </Text>
-        </Pressable>
+      {range !== 'year' && (
+        <View style={styles.calendar}>
+          <Pressable
+            style={styles.calendarToggle}
+            onPress={() => setCalendarExpanded(!calendarExpanded)}
+          >
+            <Text style={styles.calendarToggleText}>
+              {calendarExpanded ? '▲' : '▼'} {selectedDateLabel}
+            </Text>
+          </Pressable>
 
-        {calendarExpanded && (
-          <>
-            <View style={styles.calendarHeader}>
-              <Pressable onPress={() => moveCalendar(-1)} style={styles.calendarBtn}>
-                <Text style={styles.calendarBtnText}>←</Text>
-              </Pressable>
-              <Text style={styles.calendarTitle}>{calendarTitle}</Text>
-              <Pressable onPress={() => moveCalendar(1)} style={styles.calendarBtn}>
-                <Text style={styles.calendarBtnText}>→</Text>
-              </Pressable>
-            </View>
-
-            {range === 'day' && (
-              <>
-                <View style={styles.weekdayRow}>
-                  {WEEKDAYS.map((d) => (
-                    <View key={d} style={styles.weekdayCell}>
-                      <Text style={styles.weekdayText}>{d}</Text>
-                    </View>
-                  ))}
-                </View>
-                <View style={styles.dayGrid}>
-                  {calendarDays.map((day, i) => (
-                    <Pressable
-                      key={i}
-                      style={[
-                        styles.dayCell,
-                        day === null && styles.dayCellHidden,
-                        day !== null && isSelectedDay(day) && styles.dayCellActive,
-                        day !== null && isTodayDay(day) && !isSelectedDay(day) && styles.dayCellToday,
-                      ]}
-                      onPress={() => {
-                        if (day !== null) {
-                          const cd = calendarDisplay;
-                          setSelectedDate(new Date(cd.getFullYear(), cd.getMonth(), day));
-                        }
-                      }}
-                    >
-                      {day !== null && (
-                        <>
-                          <Text
-                            style={[
-                              styles.dayText,
-                              isSelectedDay(day) && styles.dayTextActive,
-                              isTodayDay(day) && !isSelectedDay(day) && styles.dayTextToday,
-                            ]}
-                          >
-                            {day}
-                          </Text>
-                          {logDays.has(day) && (
-                            <View style={[styles.dayDot, isSelectedDay(day) && styles.dayDotActive]} />
-                          )}
-                        </>
-                      )}
-                    </Pressable>
-                  ))}
-                </View>
-              </>
-            )}
-
-            {range === 'month' && (
-              <View style={styles.monthGrid}>
-                {MONTHS.map((name, i) => {
-                  const active = calendarDisplay.getFullYear() === selectedDate.getFullYear() && i === selectedDate.getMonth();
-                  return (
-                    <Pressable
-                      key={name}
-                      style={[styles.monthCell, active && styles.monthCellActive]}
-                      onPress={() => setSelectedDate(new Date(calendarDisplay.getFullYear(), i, 1))}
-                    >
-                      <Text style={[styles.monthText, active && styles.monthTextActive]}>{name}</Text>
-                    </Pressable>
-                  );
-                })}
+          {calendarExpanded && (
+            <>
+              <View style={styles.calendarHeader}>
+                <Pressable onPress={() => moveCalendar(-1)} style={styles.calendarBtn}>
+                  <Text style={styles.calendarBtnText}>←</Text>
+                </Pressable>
+                <Text style={styles.calendarTitle}>{calendarTitle}</Text>
+                <Pressable onPress={() => moveCalendar(1)} style={styles.calendarBtn}>
+                  <Text style={styles.calendarBtnText}>→</Text>
+                </Pressable>
               </View>
-            )}
 
-            {range === 'year' && (
-              <View style={styles.yearGrid}>
-                {yearGrid.map((year) => {
-                  const active = year === selectedDate.getFullYear();
-                  return (
-                    <Pressable
-                      key={year}
-                      style={[styles.yearCell, active && styles.yearCellActive]}
-                      onPress={() => setSelectedDate(new Date(year, 0, 1))}
-                    >
-                      <Text style={[styles.yearText, active && styles.yearTextActive]}>{year}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            )}
-          </>
-        )}
-      </View>
+              {range === 'day' && (
+                <>
+                  <View style={styles.weekdayRow}>
+                    {WEEKDAYS.map((d) => (
+                      <View key={d} style={styles.weekdayCell}>
+                        <Text style={styles.weekdayText}>{d}</Text>
+                      </View>
+                    ))}
+                  </View>
+                  <View style={styles.dayGrid}>
+                    {calendarDays.map((day, i) => (
+                      <Pressable
+                        key={i}
+                        style={[
+                          styles.dayCell,
+                          day === null && styles.dayCellHidden,
+                          day !== null && isSelectedDay(day) && styles.dayCellActive,
+                          day !== null && isTodayDay(day) && !isSelectedDay(day) && styles.dayCellToday,
+                        ]}
+                        onPress={() => {
+                          if (day !== null) {
+                            const cd = calendarDisplay;
+                            setSelectedDate(new Date(cd.getFullYear(), cd.getMonth(), day));
+                          }
+                        }}
+                      >
+                        {day !== null && (
+                          <>
+                            <Text
+                              style={[
+                                styles.dayText,
+                                isSelectedDay(day) && styles.dayTextActive,
+                                isTodayDay(day) && !isSelectedDay(day) && styles.dayTextToday,
+                              ]}
+                            >
+                              {day}
+                            </Text>
+                            {logDays.has(day) && (
+                              <View style={[styles.dayDot, isSelectedDay(day) && styles.dayDotActive]} />
+                            )}
+                          </>
+                        )}
+                      </Pressable>
+                    ))}
+                  </View>
+                </>
+              )}
+
+              {range === 'month' && (
+                <View style={styles.monthGrid}>
+                  {MONTHS.map((name, i) => {
+                    const active = calendarDisplay.getFullYear() === selectedDate.getFullYear() && i === selectedDate.getMonth();
+                    return (
+                      <Pressable
+                        key={name}
+                        style={[styles.monthCell, active && styles.monthCellActive]}
+                        onPress={() => setSelectedDate(new Date(calendarDisplay.getFullYear(), i, 1))}
+                      >
+                        <Text style={[styles.monthText, active && styles.monthTextActive]}>{name}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
+            </>
+          )}
+        </View>
+      )}
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/* 当前范围总专注 */}
         <View style={styles.totalCard}>
-          <Text style={styles.totalLabel}>本范围总专注</Text>
+          <Text style={styles.totalLabel}>
+            {range === 'week' ? '本周' : range === 'day' ? '当日' : range === 'month' ? '当月' : '当年'}总专注
+          </Text>
           <Text style={styles.totalValue}>{formatMinutes(stats.totalMinutes)}</Text>
+          <View style={styles.totalSubRow}>
+            <Text style={styles.totalSub}>本周：{formatMinutes(weekMinutes)}</Text>
+            <Text style={styles.totalSub}>本月：{formatMinutes(monthMinutes)}</Text>
+          </View>
         </View>
 
-        <StatsBlock title={range === 'day' ? '按时段聚合' : range === 'month' ? '按天聚合' : '按月聚合'}>
-          <BarList items={stats.buckets} totalMinutes={stats.totalMinutes} />
-        </StatsBlock>
+        {/* 本周 completed 数量柱状图（周视图） */}
+        {range === 'week' && stats.completedItems.length > 0 && (
+          <StatsBlock title="每日完成数量">
+            <CountBarList items={stats.completedItems} />
+          </StatsBlock>
+        )}
 
+        {/* 按时段专注柱状图 */}
+        {stats.buckets.length > 0 && (
+          <StatsBlock title={range === 'week' ? '每日专注时长' : range === 'month' ? '按天聚合' : '按月聚合'}>
+            <BarList items={stats.buckets} totalMinutes={stats.totalMinutes} />
+          </StatsBlock>
+        )}
+
+        {/* 按分类统计 */}
+        {stats.byCategory.length > 0 && (
+          <StatsBlock title="按分类统计">
+            <BarList items={stats.byCategory} showPercent totalMinutes={stats.totalMinutes} />
+          </StatsBlock>
+        )}
+
+        {/* 按待办统计 */}
         <StatsBlock title="按待办分类">
           <BarList items={stats.byTodo} showPercent totalMinutes={stats.totalMinutes} />
         </StatsBlock>
@@ -328,6 +500,32 @@ function StatsBlock({ children, title }: { children: React.ReactNode; title: str
     <View style={styles.block}>
       <Text style={styles.blockTitle}>{title}</Text>
       {children}
+    </View>
+  );
+}
+
+// completed 数量柱状图（纯数量，不用分钟）
+function CountBarList({ items }: { items: ChartItem[] }) {
+  const maxCount = Math.max(...items.map((i) => i.count ?? 0), 1);
+
+  if (items.length === 0) {
+    return <Text style={styles.emptyText}>暂无可展示的数据。</Text>;
+  }
+
+  return (
+    <View style={styles.countBarList}>
+      {items.map((item) => {
+        const height = `${Math.max((item.count ?? 0) / maxCount * 100, 4)}%` as DimensionValue;
+        return (
+          <View key={item.label} style={styles.countBarItem}>
+            <Text style={[styles.countBarValue, { marginBottom: 2 }]}>{item.count}</Text>
+            <View style={styles.countBarTrack}>
+              <View style={[styles.countBarFill, { height }]} />
+            </View>
+            <Text style={styles.countBarLabel}>{item.label}</Text>
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -391,6 +589,45 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     marginTop: 4,
+  },
+  // 总览卡片
+  overviewRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginHorizontal: 20,
+    marginTop: 16,
+  },
+  overviewCard: {
+    borderRadius: 12,
+    flex: 1,
+    padding: 16,
+  },
+  overviewLabel: {
+    color: 'rgba(255,255,255,0.8)',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  overviewValueRow: {
+    alignItems: 'baseline',
+    flexDirection: 'row',
+    gap: 4,
+    marginTop: 8,
+  },
+  overviewValue: {
+    color: colors.white,
+    fontSize: 36,
+    fontWeight: '900',
+  },
+  overviewUnit: {
+    color: 'rgba(255,255,255,0.8)',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  overviewValueSm: {
+    color: colors.white,
+    fontSize: 20,
+    fontWeight: '900',
+    marginTop: 6,
   },
   segmented: {
     backgroundColor: colors.surfaceMuted,
@@ -596,6 +833,16 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     marginTop: 6,
   },
+  totalSubRow: {
+    flexDirection: 'row',
+    gap: 16,
+    marginTop: 10,
+  },
+  totalSub: {
+    color: 'rgba(255,255,255,0.8)',
+    fontSize: 13,
+    fontWeight: '700',
+  },
   block: {
     ...shadows.card,
     backgroundColor: colors.surface,
@@ -681,5 +928,43 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 13,
     fontWeight: '900',
+  },
+  // completed 数量柱状图
+  countBarList: {
+    flexDirection: 'row',
+    gap: 6,
+    height: 160,
+    paddingTop: 8,
+  },
+  countBarItem: {
+    alignItems: 'center',
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  countBarTrack: {
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: 6,
+    flex: 1,
+    overflow: 'hidden',
+    width: 28,
+  },
+  countBarFill: {
+    backgroundColor: colors.success,
+    borderRadius: 6,
+    bottom: 0,
+    position: 'absolute',
+    width: '100%',
+  },
+  countBarLabel: {
+    color: colors.textMuted,
+    fontSize: 11,
+    fontWeight: '800',
+    marginTop: 6,
+  },
+  countBarValue: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '900',
+    marginTop: 2,
   },
 });

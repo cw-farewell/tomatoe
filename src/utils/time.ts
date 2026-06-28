@@ -78,12 +78,19 @@ export const moveDate = (date: Date, range: 'day' | 'month' | 'year', amount: nu
   return nextDate;
 };
 
-export const getRangeBounds = (date: Date, range: 'day' | 'month' | 'year') => {
+export const getRangeBounds = (date: Date, range: 'day' | 'week' | 'month' | 'year') => {
   const start = new Date(date);
   const end = new Date(date);
 
   if (range === 'day') {
     start.setHours(0, 0, 0, 0);
+    end.setHours(23, 59, 59, 999);
+  } else if (range === 'week') {
+    const day = start.getDay(); // 0=Sun
+    const diff = day === 0 ? -6 : 1 - day; // 周一为第一天
+    start.setDate(start.getDate() + diff);
+    start.setHours(0, 0, 0, 0);
+    end.setDate(start.getDate() + 6);
     end.setHours(23, 59, 59, 999);
   } else if (range === 'month') {
     start.setDate(1);

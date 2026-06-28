@@ -44,4 +44,4 @@ export type ActiveTimer = {
   startTime: string;
 };
 
-export type StatsRange = 'day' | 'month' | 'year';
+export type StatsRange = 'day' | 'week' | 'month' | 'year';
