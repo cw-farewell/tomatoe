@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { DimensionValue, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, DimensionValue, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppContext } from '../state/AppContext';
 import { colors, shadows } from '../theme';
@@ -11,6 +11,7 @@ import {
   getRangeBounds,
   todayDateKey,
 } from '../utils/time';
+import { exportData, importData } from '../utils/backup';
 
 type ChartItem = {
   label: string;
@@ -302,11 +303,40 @@ export function StatsScreen() {
     setCalendarDisplay(new Date());
   };
 
+  const handleExport = useCallback(async () => {
+    try {
+      await exportData();
+    } catch {
+      // error already handled in exportData
+    }
+  }, []);
+
+  const handleImport = useCallback(async () => {
+    try {
+      const result = await importData();
+      Alert.alert('导入成功', `成功导入 ${result.imported} 条数据，跳过 ${result.skipped} 条重复数据。`, [
+        { text: '确定' },
+      ]);
+    } catch {
+      // error already handled in importData
+    }
+  }, []);
+
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
       <View style={styles.header}>
-        <Text style={styles.title}>统计</Text>
-        <Text style={styles.subtitle}>从时间记录里回看专注分布</Text>
+        <View>
+          <Text style={styles.title}>统计</Text>
+          <Text style={styles.subtitle}>从时间记录里回看专注分布</Text>
+        </View>
+        <View style={styles.backupRow}>
+          <Pressable onPress={handleExport} style={styles.backupBtn}>
+            <Text style={styles.backupBtnText}>导出</Text>
+          </Pressable>
+          <Pressable onPress={handleImport} style={[styles.backupBtn, styles.backupBtnSecondary]}>
+            <Text style={[styles.backupBtnText, styles.backupBtnTextSecondary]}>导入</Text>
+          </Pressable>
+        </View>
       </View>
 
       {/* 总览卡片 */}
@@ -589,6 +619,30 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     marginTop: 4,
+  },
+  // 导出导入按钮
+  backupRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  backupBtn: {
+    backgroundColor: colors.primary,
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  backupBtnText: {
+    color: colors.white,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  backupBtnSecondary: {
+    backgroundColor: 'transparent',
+    borderColor: colors.primary,
+    borderWidth: 1,
+  },
+  backupBtnTextSecondary: {
+    color: colors.primary,
   },
   // 总览卡片
   overviewRow: {
