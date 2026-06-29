@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { TodoCard } from '../components/TodoCard';
 import { TodoFormModal } from '../components/TodoFormModal';
@@ -28,6 +28,24 @@ export function TodoScreen() {
   } = useAppContext();
   const [modalVisible, setModalVisible] = useState(false);
   const [editingTodo, setEditingTodo] = useState<Todo | undefined>();
+  const [refreshing, setRefreshing] = useState(false);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      // 重新加载数据
+      const { loadTodos, loadTimeLogs, loadCategories } = await import('../storage/database');
+      const todos = await loadTodos();
+      const timeLogs = await loadTimeLogs();
+      const categories = await loadCategories();
+      // 通过 dispatch 更新状态
+      dispatch({ type: 'LOAD_SUCCESS', todos, timeLogs, categories });
+    } catch (error) {
+      console.error('刷新失败', error);
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
 
   const todayDate = todayDateKey();
   const todayTodos = todos.filter((todo) => {
@@ -166,7 +184,13 @@ export function TodoScreen() {
 
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
-      <ScrollView contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
+      <ScrollView 
+        contentContainerStyle={styles.list} 
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+      >
         {todayTodos.length === 0 ? (
           <View style={styles.emptyBox}>
             <Text style={styles.emptyTitle}>还没有待办</Text>
