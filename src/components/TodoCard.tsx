@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, AppStateStatus, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppContext } from '../state/AppContext';
 import { Todo } from '../types';
 import { colors, shadows } from '../theme';
@@ -42,6 +42,17 @@ export function TodoCard({
 
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
+  }, [isRunning]);
+
+  // 前后台切换：回到前台时立即刷新 now，续接计时
+  useEffect(() => {
+    const handleAppStateChange = (nextAppState: AppStateStatus) => {
+      if (nextAppState === 'active' && isRunning) {
+        setNow(Date.now());
+      }
+    };
+    const sub = AppState.addEventListener('change', handleAppStateChange);
+    return () => sub.remove();
   }, [isRunning]);
 
   const runningSeconds = useMemo(() => {

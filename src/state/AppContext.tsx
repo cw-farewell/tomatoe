@@ -9,6 +9,7 @@ import {
   useRef,
 } from 'react';
 import { AppState, AppStateStatus } from 'react-native';
+import * as KeepAwake from 'expo-keep-awake';
 import {
   deleteCategory,
   deleteTodoWithLogs,
@@ -185,6 +186,7 @@ export function AppProvider({ children }: PropsWithChildren) {
 
     if (!activeTimer) {
       dispatch({ type: 'STOP_TIMER' });
+      try { KeepAwake.deactivate(); } catch { /* noop */ }
       return;
     }
 
@@ -192,6 +194,7 @@ export function AppProvider({ children }: PropsWithChildren) {
 
     if (duration <= 0) {
       dispatch({ type: 'STOP_TIMER' });
+      try { KeepAwake.deactivate(); } catch { /* noop */ }
       return;
     }
 
@@ -205,18 +208,23 @@ export function AppProvider({ children }: PropsWithChildren) {
 
     await insertTimeLog(timeLog);
     dispatch({ type: 'STOP_TIMER', timeLog });
+    try { KeepAwake.deactivate(); } catch { /* noop */ }
   }, []);
 
+  // 监听前后台切换：进入后台时记录时间，回到前台时通过 setNow 续接计时
+  const backgroundEnterRef = useRef<number | null>(null);
   useEffect(() => {
     const handleStateChange = (nextState: AppStateStatus) => {
       if (nextState !== 'active' && activeTimerRef.current) {
-        void stopActiveTimer();
+        // 进入后台：记录当前时间，不断停止计时器
+        backgroundEnterRef.current = Date.now();
       }
+      // 回到前台的逻辑由 TodoCard 中的 AppState 监听处理
     };
 
     const subscription = AppState.addEventListener('change', handleStateChange);
     return () => subscription.remove();
-  }, [stopActiveTimer]);
+  }, []);
 
   const addTodo = useCallback(async (input: TodoInput) => {
     const title = input.title.trim();
@@ -322,6 +330,9 @@ export function AppProvider({ children }: PropsWithChildren) {
       if (activeTimerRef.current) {
         await stopActiveTimer();
       }
+
+      // 计时时保持屏幕常亮
+      try { KeepAwake.activate(); } catch { /* noop */ }
 
       dispatch({
         type: 'START_TIMER',
