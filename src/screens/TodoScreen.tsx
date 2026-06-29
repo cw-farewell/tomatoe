@@ -14,6 +14,7 @@ export function TodoScreen() {
     addTodo,
     categories,
     deleteTodo,
+    dispatch,
     editTodo,
     error,
     filterCategoryId,
